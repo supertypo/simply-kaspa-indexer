@@ -79,6 +79,8 @@ jobs:
 
   merge:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     needs:
       - build
     steps:
@@ -157,4 +159,4 @@ jobs:
         with:
           files: docker-image.txt
         env:
-          GITHUB_TOKEN: ${{ secrets.GH_TOKEN }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

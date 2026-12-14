@@ -7,6 +7,8 @@ on:
 jobs:
   build-and-upload:
     runs-on: ${{ matrix.os }}
+    permissions:
+      contents: write
     strategy:
       fail-fast: false
       matrix:
@@ -47,4 +49,4 @@ jobs:
         with:
           files: simply-kaspa-indexer-${{ matrix.arch }}.gz
         env:
-          GITHUB_TOKEN: ${{ secrets.GH_TOKEN }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
