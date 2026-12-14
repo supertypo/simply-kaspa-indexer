@@ -17,6 +17,7 @@ use simply_kaspa_indexer::transactions::process_transactions::process_transactio
 use simply_kaspa_indexer::vars::{load_block_checkpoint, load_vcp_checkpoint};
 use simply_kaspa_indexer::virtual_chain::fetch_virtual_chain::fetch_virtual_chain;
 use simply_kaspa_indexer::virtual_chain::process_virtual_chain::process_virtual_chain;
+use simply_kaspa_indexer::virtual_chain::remove_unfinished_batch::remove_unfinished_batch;
 use simply_kaspa_indexer::web::model::metrics::Metrics;
 use simply_kaspa_indexer::web::web_server::WebServer;
 use simply_kaspa_kaspad::manager::KaspadManager;
@@ -118,7 +119,7 @@ async fn start_processing(cli_args: CliArgs, kaspad_pool: Pool<KaspadManager, Ob
             block_checkpoint = KaspaHash::from_str(ignore_checkpoint.as_str()).expect("Supplied block hash is invalid");
             info!("Starting from user supplied block {}", block_checkpoint);
         }
-    } else if let Ok(saved_block_checkpoint) = load_block_checkpoint(&database).await {
+    } else if let Some(saved_block_checkpoint) = load_block_checkpoint(&database).await.expect("Loading block_checkpoint FAILED") {
         block_checkpoint = KaspaHash::from_str(saved_block_checkpoint.as_str()).expect("Saved block_checkpoint is invalid!");
         info!("Starting from block_checkpoint {}", block_checkpoint);
     } else {
@@ -129,7 +130,7 @@ async fn start_processing(cli_args: CliArgs, kaspad_pool: Pool<KaspadManager, Ob
     let vcp_checkpoint: KaspaHash;
     if cli_args.ignore_checkpoint.is_some() {
         vcp_checkpoint = block_checkpoint;
-    } else if let Ok(saved_vcp_checkpoint) = load_vcp_checkpoint(&database).await {
+    } else if let Some(saved_vcp_checkpoint) = load_vcp_checkpoint(&database).await.expect("Loading vcp_checkpoint FAILED") {
         vcp_checkpoint = KaspaHash::from_str(saved_vcp_checkpoint.as_str()).expect("Saved vcp_checkpoint is invalid!");
         info!("Starting from vcp_checkpoint {}", vcp_checkpoint);
     } else {
@@ -160,6 +161,17 @@ async fn start_processing(cli_args: CliArgs, kaspad_pool: Pool<KaspadManager, Ob
     let checkpoint_queue = Arc::new(ArrayQueue::new(30000));
 
     let mapper = KaspaDbMapper::new(cli_args.clone());
+
+    if !cli_args.is_disabled(CliDisable::VirtualChainProcessing) {
+        remove_unfinished_batch(
+            cli_args.batch_scale,
+            cli_args.ignore_checkpoint.is_some(),
+            &signal_handler,
+            &kaspad_pool,
+            &database,
+        )
+        .await;
+    }
 
     let settings = Settings { cli_args: cli_args.clone(), net_bps, net_tps_max, block_checkpoint, vcp_checkpoint };
 

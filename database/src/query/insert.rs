@@ -122,7 +122,8 @@ pub async fn insert_script_transactions(script_transactions: &[ScriptTransaction
 pub async fn insert_transaction_acceptances(tx_acceptances: &[TransactionAcceptance], pool: &Pool<Postgres>) -> Result<u64, Error> {
     const COLS: usize = 2;
     let sql = format!(
-        "INSERT INTO transactions_acceptances (transaction_id, block_hash) VALUES {} ON CONFLICT DO NOTHING",
+        "INSERT INTO transactions_acceptances (transaction_id, block_hash) VALUES {} \
+         ON CONFLICT (transaction_id) DO UPDATE SET block_hash = EXCLUDED.block_hash",
         generate_placeholders(tx_acceptances.len(), COLS)
     );
     let mut query = sqlx::query(AssertSqlSafe(sql));

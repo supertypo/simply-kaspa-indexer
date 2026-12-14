@@ -231,6 +231,10 @@ impl KaspaDbClient {
         query::select::select_var(key, &self.pool).await
     }
 
+    pub async fn select_var_optional(&self, key: &str) -> Result<Option<String>, Error> {
+        query::select::select_var_optional(key, &self.pool).await
+    }
+
     pub async fn insert_blocks(&self, blocks: &[Block]) -> Result<u64, Error> {
         retry_on_deadlock("blocks", || query::insert::insert_blocks(blocks, &self.pool)).await
     }
