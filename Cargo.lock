@@ -4693,6 +4693,7 @@ dependencies = [
  "kaspa-rpc-core",
  "kaspa-wrpc-client",
  "log",
+ "tokio",
 ]
 
 [[package]]

@@ -17,3 +17,4 @@ kaspa-wrpc-client.workspace = true
 kaspa-rpc-core.workspace = true
 deadpool.workspace = true
 log.workspace = true
+tokio.workspace = true
