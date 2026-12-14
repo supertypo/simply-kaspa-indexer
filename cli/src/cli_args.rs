@@ -96,7 +96,14 @@ pub struct CliArgs {
     pub rpc_url: Option<String>,
     #[clap(short, long, default_value = "mainnet", help = "The network type and suffix, e.g. 'testnet-11'")]
     pub network: String,
-    #[clap(short, long, default_value = "postgres://postgres:postgres@localhost:5432/postgres", help = "PostgreSQL url")]
+    #[clap(
+        short,
+        long,
+        env = "DATABASE_URL",
+        hide_env_values = true,
+        default_value = "postgres://postgres:postgres@localhost:5432/postgres",
+        help = "PostgreSQL url"
+    )]
     pub database_url: String,
     #[clap(short, long, default_value = "localhost:8500", help = "Web server socket address")]
     pub listen: String,

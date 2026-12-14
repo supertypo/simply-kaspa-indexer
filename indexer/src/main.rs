@@ -7,7 +7,7 @@ use kaspa_rpc_core::api::rpc::RpcApi;
 use kaspa_wrpc_client::prelude::{NetworkId, NetworkType};
 use log::{error, info, trace, warn};
 use simply_kaspa_cli::cli_args::{CliArgs, CliDisable, CliEnable};
-use simply_kaspa_database::client::KaspaDbClient;
+use simply_kaspa_database::client::{KaspaDbClient, redact_url};
 use simply_kaspa_indexer::blocks::fetch_blocks::KaspaBlocksFetcher;
 use simply_kaspa_indexer::blocks::process_blocks::process_blocks;
 use simply_kaspa_indexer::checkpoint::{CheckpointBlock, CheckpointOrigin, process_checkpoints};
@@ -41,7 +41,10 @@ async fn main() {
     let cli_args = CliArgs::parse();
     configure_logging(&cli_args);
 
-    trace!("{:?}", cli_args);
+    let mut cli_args_redacted = cli_args.clone();
+    cli_args_redacted.database_url = redact_url(&cli_args.database_url);
+    cli_args_redacted.rpc_url = cli_args.rpc_url.as_ref().map(|_| "**hidden**".to_string());
+    trace!("{:?}", cli_args_redacted);
     if cli_args.batch_scale < 0.1 || cli_args.batch_scale > 10.0 {
         panic!("Invalid batch-scale");
     }
@@ -163,14 +166,8 @@ async fn start_processing(cli_args: CliArgs, kaspad_pool: Pool<KaspadManager, Ob
     let mapper = KaspaDbMapper::new(cli_args.clone());
 
     if !cli_args.is_disabled(CliDisable::VirtualChainProcessing) {
-        remove_unfinished_batch(
-            cli_args.batch_scale,
-            cli_args.ignore_checkpoint.is_some(),
-            &signal_handler,
-            &kaspad_pool,
-            &database,
-        )
-        .await;
+        remove_unfinished_batch(cli_args.batch_scale, cli_args.ignore_checkpoint.is_some(), &signal_handler, &kaspad_pool, &database)
+            .await;
     }
 
     let settings = Settings { cli_args: cli_args.clone(), net_bps, net_tps_max, block_checkpoint, vcp_checkpoint };
