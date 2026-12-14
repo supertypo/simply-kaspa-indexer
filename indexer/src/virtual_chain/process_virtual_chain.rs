@@ -19,6 +19,14 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use tokio::sync::RwLock;
 use tokio::sync::mpsc;
 
+/// One entry per vcp poll in the tip distance window. A hold blocks further decreases without counting as a reorg.
+#[derive(PartialEq)]
+enum TipDistanceEvent {
+    Calm,
+    Reorg,
+    Hold,
+}
+
 pub async fn process_virtual_chain(
     settings: Settings,
     signal_handler: SignalHandler,
@@ -33,7 +41,7 @@ pub async fn process_virtual_chain(
 
     let mut tip_distance: u64 = 10;
     let mut tip_distance_timestamp: u128 = 0;
-    let mut tip_distance_history: VecDeque<bool> = VecDeque::new();
+    let mut tip_distance_history: VecDeque<TipDistanceEvent> = VecDeque::new();
     let tip_distance_window = (settings.cli_args.vcp_window * 1_000 / settings.cli_args.vcp_interval).max(1) as usize;
 
     let start_time = Instant::now();
@@ -57,22 +65,26 @@ pub async fn process_virtual_chain(
         if tip_distance_history.len() == tip_distance_window {
             tip_distance_history.pop_back();
         }
-        tip_distance_history.push_front(has_reorg);
-        let reorgs_count = tip_distance_history.iter().filter(|&&x| x).count();
+        tip_distance_history.push_front(if has_reorg { TipDistanceEvent::Reorg } else { TipDistanceEvent::Calm });
+        let reorgs_count = tip_distance_history.iter().filter(|e| **e == TipDistanceEvent::Reorg).count();
         if reorgs_count >= 3 {
             tip_distance += 1;
             tip_distance_timestamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis();
             // Increase distance if new reorgs occur within the window:
             tip_distance_history.pop_front();
-            tip_distance_history.push_front(false);
+            tip_distance_history.push_front(TipDistanceEvent::Calm);
             debug!("Increased vcp tip distance to {tip_distance}");
-        } else if added_blocks_count < 200 && reorgs_count == 0 && tip_distance > 0 {
+        } else if added_blocks_count < 200
+            && reorgs_count == 0
+            && !tip_distance_history.contains(&TipDistanceEvent::Hold)
+            && tip_distance > 0
+        {
             tip_distance -= 1;
             tip_distance_timestamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis();
             if tip_distance_history.len() == tip_distance_window {
                 // Make sure we don't decrease distance again until a complete window has passed:
                 tip_distance_history.pop_front();
-                tip_distance_history.push_front(true);
+                tip_distance_history.push_front(TipDistanceEvent::Hold);
             }
             debug!("Decreased vcp tip distance to {tip_distance}");
         }
