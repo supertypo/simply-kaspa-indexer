@@ -90,7 +90,7 @@ impl WebServer {
         let listener = tokio::net::TcpListener::bind(listen).await.expect("Failed to open listener");
         axum::serve(listener, app.into_make_service_with_connect_info::<SocketAddr>())
             .with_graceful_shutdown(async move {
-                let _ = self.signal.subscribe().recv().await;
+                self.signal.wait_shutdown().await;
                 info!("Web server shutdown")
             })
             .await
