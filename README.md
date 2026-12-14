@@ -174,6 +174,7 @@ Options:
   -d, --database-url <DATABASE_URL>
           PostgreSQL url
           
+          [env: DATABASE_URL]
           [default: postgres://postgres:postgres@localhost:5432/postgres]
 
   -l, --listen <LISTEN>
