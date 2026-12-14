@@ -5,7 +5,7 @@ use kaspa_wrpc_client::client::ConnectOptions;
 use kaspa_wrpc_client::error::Error;
 use kaspa_wrpc_client::prelude::*;
 use kaspa_wrpc_client::{KaspaRpcClient, WrpcEncoding};
-use log::{debug, info, warn};
+use log::{debug, error, info, warn};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -30,6 +30,8 @@ impl Manager for KaspadManager {
         } else {
             let err_msg = "Kaspad connection lost";
             warn!("{err_msg}");
+            // Otherwise the dropped client keeps reconnecting in the background
+            disconnect(conn).await;
             Err(RecycleError::Message(err_msg.into()))
         }
     }
@@ -40,11 +42,22 @@ pub async fn connect_client(network_id: NetworkId, rpc_url: Option<String>) -> R
 
     debug!("Connecting to Kaspad {}", url);
     let client = KaspaRpcClient::new_with_args(WrpcEncoding::Borsh, Some(url), None, Some(network_id), None)?;
-    client.connect(Some(connect_options())).await.map_err(|e| {
+    if let Err(e) = client.connect(Some(connect_options())).await {
         warn!("Kaspad connection failed: {e}");
-        e
-    })?;
+        disconnect(&client).await;
+        return Err(e);
+    }
+    // A rejected client must be disconnected, dropping it leaves the socket and its tasks running
+    match validate(&client, network_id, url).await {
+        Ok(()) => Ok(client),
+        Err(e) => {
+            disconnect(&client).await;
+            Err(e)
+        }
+    }
+}
 
+async fn validate(client: &KaspaRpcClient, network_id: NetworkId, url: &str) -> Result<(), Error> {
     let server_info = client.get_server_info().await?;
     let connected_network = format!(
         "{}{}",
@@ -54,7 +67,9 @@ pub async fn connect_client(network_id: NetworkId, rpc_url: Option<String>) -> R
     info!("Connected to Kaspad {}, version: {}, network: {}", url, server_info.server_version, connected_network);
 
     if network_id != server_info.network_id {
-        panic!("Network mismatch, expected '{}', actual '{}'", network_id, connected_network);
+        let err_msg = format!("Network mismatch, expected '{}', actual '{}'", network_id, connected_network);
+        error!("{err_msg}");
+        Err(Error::Custom(err_msg))
     } else if !server_info.is_synced
         || server_info.network_id.network_type == RpcNetworkType::Mainnet && server_info.virtual_daa_score < 107107107
     {
@@ -62,7 +77,14 @@ pub async fn connect_client(network_id: NetworkId, rpc_url: Option<String>) -> R
         warn!("{err_msg}");
         Err(Error::Custom(err_msg))
     } else {
-        Ok(client)
+        Ok(())
+    }
+}
+
+/// Bounded, the library can wait forever for a close response if the server drops the socket at the same time
+async fn disconnect(client: &KaspaRpcClient) {
+    if tokio::time::timeout(Duration::from_secs(5), client.disconnect()).await.is_err() {
+        warn!("Kaspad disconnect timed out");
     }
 }
 
