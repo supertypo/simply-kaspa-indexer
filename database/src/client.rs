@@ -29,7 +29,7 @@ impl KaspaDbClient {
     const SCHEMA_VERSION: u8 = 23;
 
     pub async fn new(url: &str, pool_size: u32) -> Result<KaspaDbClient, Error> {
-        let url_cleaned = Regex::new(r"(postgres://postgres:)[^@]+(@)").expect("Failed to parse url").replace(url, "$1$2");
+        let url_cleaned = redact_url(url);
         debug!("Connecting to PostgreSQL {}", url_cleaned);
         let connect_opts = PgConnectOptions::from_str(url)?.log_slow_statements(LevelFilter::Debug, Duration::from_secs(60));
         let pool = PgPoolOptions::new()
@@ -312,6 +312,12 @@ impl KaspaDbClient {
     }
 }
 
+/// Strips credentials from a connection url for logging: the userinfo password and any password parameter
+pub fn redact_url(url: &str) -> String {
+    let url = Regex::new(r"(?i)(postgres(?:ql)?://[^:/?#]*:)[^/?#]*(@)").expect("Failed to parse url").replace(url, "$1$2");
+    Regex::new(r"(?i)(password=)[^&\s]*").expect("Failed to parse url").replace_all(&url, "$1").into_owned()
+}
+
 async fn retry_on_deadlock<F, Fut>(key: &str, mut f: F) -> Result<u64, Error>
 where
     F: FnMut() -> Fut,
@@ -333,4 +339,37 @@ where
 
 fn is_deadlock(e: &Error) -> bool {
     matches!(e, Error::Database(db) if db.code().as_deref() == Some("40P01"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::redact_url;
+
+    #[test]
+    fn redacts_userinfo_password() {
+        assert_eq!(redact_url("postgres://user:secret@host:5432/db"), "postgres://user:@host:5432/db");
+        assert_eq!(redact_url("postgresql://user:secret@host:5432/db"), "postgresql://user:@host:5432/db");
+    }
+
+    #[test]
+    fn redacts_passwords_with_at_signs_and_empty_user() {
+        assert_eq!(redact_url("postgres://user@host:secret@host:5432/db"), "postgres://user@host:@host:5432/db");
+        assert_eq!(redact_url("postgres://user:p@ss@host:5432/db"), "postgres://user:@host:5432/db");
+        assert_eq!(redact_url("postgres://:secret@host/db"), "postgres://:@host/db");
+        assert_eq!(redact_url("POSTGRES://user:secret@[::1]:5432/db"), "POSTGRES://user:@[::1]:5432/db");
+    }
+
+    #[test]
+    fn redacts_password_parameter() {
+        assert_eq!(
+            redact_url("postgres://host/db?user=user&password=secret&sslmode=require"),
+            "postgres://host/db?user=user&password=&sslmode=require"
+        );
+    }
+
+    #[test]
+    fn keeps_url_without_password() {
+        assert_eq!(redact_url("postgres://user@host/db"), "postgres://user@host/db");
+        assert_eq!(redact_url("postgres://user@host:5432/db?a=b@c"), "postgres://user@host:5432/db?a=b@c");
+    }
 }

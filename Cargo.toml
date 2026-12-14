@@ -50,7 +50,7 @@ env_logger = "0.11.10"
 log = "0.4.33"
 rand = "0.10.1"
 vergen-git2 = "10.0.0"
-clap = { version = "4.6.1", features = ["cargo", "derive"] }
+clap = { version = "4.6.1", features = ["cargo", "derive", "env"] }
 axum = { version = "0.8.9", features = ["http1", "ws", "json", "tokio"]}
 tower-http = { version = "0.7.0", features = ["cors"] }
 utoipa = { version = "5.5.0", features = ["axum_extras", "preserve_order", "chrono"] }
