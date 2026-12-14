@@ -1,4 +1,3 @@
-use crate::return_on_shutdown;
 use crate::settings::Settings;
 use crate::web::model::metrics::{Metrics, MetricsComponentDbPrunerResult};
 use chrono::{DateTime, Timelike, Utc};
@@ -65,10 +64,7 @@ pub async fn prune(
     metrics: Arc<RwLock<Metrics>>,
     database: KaspaDbClient,
 ) {
-    let cli_args = settings.cli_args.clone();
-    let batch_size = settings.cli_args.pruning.prune_batch_size;
     let common_start_time = now();
-    let mut step_errors = 0;
     let (net_bps, checkpoint_blue_score, checkpoint_time) = {
         let mut metrics_rw = metrics.write().await;
         if metrics_rw.components.db_pruner.running == Some(true) {
@@ -83,117 +79,175 @@ pub async fn prune(
     };
     info!("\x1b[33mDatabase pruning started\x1b[0m");
 
+    let outcome =
+        prune_steps(&settings, &pruning_config, &signal_handler, &metrics, &database, net_bps, checkpoint_blue_score, checkpoint_time)
+            .await;
+    match outcome {
+        PruneOutcome::Completed => info!("\x1b[32mDatabase pruning completed successfully!\x1b[0m"),
+        PruneOutcome::Aborted => warn!("Database pruning aborted after a failed step, remaining steps skipped. The next run retries"),
+        PruneOutcome::Shutdown => info!("Database pruning interrupted by shutdown"),
+    }
+    let mut metrics_rw = metrics.write().await;
+    metrics_rw.components.db_pruner.running = Some(false);
+    metrics_rw.components.db_pruner.completed_time = Some(now());
+    metrics_rw.components.db_pruner.completed_successfully = Some(outcome == PruneOutcome::Completed);
+}
+
+#[derive(PartialEq)]
+enum PruneOutcome {
+    Completed,
+    /// A failed step stops the run, later steps depend on the earlier ones (acceptances are pruned through blocks)
+    Aborted,
+    Shutdown,
+}
+
+async fn prune_steps(
+    settings: &Settings,
+    pruning_config: &PruningConfig,
+    signal_handler: &SignalHandler,
+    metrics: &Arc<RwLock<Metrics>>,
+    database: &KaspaDbClient,
+    net_bps: u64,
+    checkpoint_blue_score: u64,
+    checkpoint_time: DateTime<Utc>,
+) -> PruneOutcome {
+    let cli_args = &settings.cli_args;
+    let batch_size = settings.cli_args.pruning.prune_batch_size;
+
     if let Some(retention) = pruning_config.retention_block_parent {
         let db = database.clone();
         let retention = retention.min(pruning_config.retention_blocks.unwrap_or(Duration::MAX));
         let cutoff_blue_score = checkpoint_blue_score.saturating_sub(retention.as_secs() * net_bps) as i64;
         let cutoff_time = checkpoint_time.sub(retention);
-        return_on_shutdown!(signal_handler.is_shutdown());
-        step_errors += prune_step(
+        if signal_handler.is_shutdown() {
+            return PruneOutcome::Shutdown;
+        }
+        if prune_step(
             "block_parent",
             metrics.clone(),
             |(blue_score, _)| async move { db.prune_block_parent(blue_score, batch_size).await },
             cutoff_blue_score,
             cutoff_time,
         )
-        .await as i32;
+        .await
+        {
+            return PruneOutcome::Aborted;
+        }
     }
 
     if let Some(retention) = pruning_config.retention_transactions_acceptances {
-        return_on_shutdown!(signal_handler.is_shutdown());
+        if signal_handler.is_shutdown() {
+            return PruneOutcome::Shutdown;
+        }
         let db = database.clone();
         if !cli_args.is_disabled(CliDisable::BlocksTable) {
             let retention = retention.min(pruning_config.retention_blocks.unwrap_or(Duration::MAX));
             let cutoff_blue_score = checkpoint_blue_score.saturating_sub(retention.as_secs() * net_bps) as i64;
             let cutoff_time = checkpoint_time.sub(retention);
-            step_errors += prune_step(
+            if prune_step(
                 "transactions_acceptances (b)",
                 metrics.clone(),
                 |(blue_score, _)| async move { db.prune_transactions_acceptances_using_blocks(blue_score, batch_size).await },
                 cutoff_blue_score,
                 cutoff_time,
             )
-            .await as i32;
+            .await
+            {
+                return PruneOutcome::Aborted;
+            }
         } else if !cli_args.is_disabled(CliDisable::TransactionsTable)
             && !cli_args.is_disabled(CliDisable::TransactionProcessing)
             && !cli_args.is_disabled(CliDisable::TransactionAcceptance)
         {
             let retention = retention.min(pruning_config.retention_transactions.unwrap_or(Duration::MAX));
             let cutoff_time = checkpoint_time.sub(retention);
-            step_errors += prune_step(
+            if prune_step(
                 "transactions_acceptances (t)",
                 metrics.clone(),
                 |(_, time_ms)| async move { db.prune_transactions_acceptances_using_transactions(time_ms, batch_size).await },
                 0,
                 cutoff_time,
             )
-            .await as i32;
+            .await
+            {
+                return PruneOutcome::Aborted;
+            }
         }
     }
 
     if let Some(retention) = pruning_config.retention_blocks {
         let cutoff_blue_score = checkpoint_blue_score.saturating_sub(retention.as_secs() * net_bps) as i64;
         let cutoff_time = checkpoint_time.sub(retention);
-        return_on_shutdown!(signal_handler.is_shutdown());
+        if signal_handler.is_shutdown() {
+            return PruneOutcome::Shutdown;
+        }
         let db = database.clone();
-        step_errors += prune_step(
+        if prune_step(
             "blocks",
             metrics.clone(),
             |(blue_score, _)| async move { db.prune_blocks(blue_score, batch_size).await },
             cutoff_blue_score,
             cutoff_time,
         )
-        .await as i32;
+        .await
+        {
+            return PruneOutcome::Aborted;
+        }
     }
 
     if let Some(retention) = pruning_config.retention_transactions {
         let cutoff_time = checkpoint_time.sub(retention);
-        return_on_shutdown!(signal_handler.is_shutdown());
+        if signal_handler.is_shutdown() {
+            return PruneOutcome::Shutdown;
+        }
         let db = database.clone();
-        step_errors += prune_step(
+        if prune_step(
             "transactions",
             metrics.clone(),
             |(_, time_ms)| async move { db.prune_transactions(time_ms, batch_size).await },
             0,
             cutoff_time,
         )
-        .await as i32;
+        .await
+        {
+            return PruneOutcome::Aborted;
+        }
     }
 
     if let Some(retention) = pruning_config.retention_addresses_transactions {
         let cutoff_time = checkpoint_time.sub(retention);
-        return_on_shutdown!(signal_handler.is_shutdown());
+        if signal_handler.is_shutdown() {
+            return PruneOutcome::Shutdown;
+        }
         let db = database.clone();
         if !cli_args.is_excluded(CliField::TxOutScriptPublicKeyAddress) {
-            step_errors += prune_step(
+            if prune_step(
                 "addresses_transactions",
                 metrics.clone(),
                 |(_, time_ms)| async move { db.prune_addresses_transactions(time_ms, batch_size).await },
                 0,
                 cutoff_time,
             )
-            .await as i32;
+            .await
+            {
+                return PruneOutcome::Aborted;
+            }
         } else {
-            step_errors += prune_step(
+            if prune_step(
                 "scripts_transactions",
                 metrics.clone(),
                 |(_, time_ms)| async move { db.prune_scripts_transactions(time_ms, batch_size).await },
                 0,
                 cutoff_time,
             )
-            .await as i32;
+            .await
+            {
+                return PruneOutcome::Aborted;
+            }
         }
     }
 
-    if step_errors == 0 {
-        info!("\x1b[32mDatabase pruning completed successfully!\x1b[0m");
-    } else {
-        warn!("\x1b[33mDatabase pruning completed with one or more errors\x1b[0m");
-    }
-    let mut metrics_rw = metrics.write().await;
-    metrics_rw.components.db_pruner.running = Some(false);
-    metrics_rw.components.db_pruner.completed_time = Some(now());
-    metrics_rw.components.db_pruner.completed_successfully = Some(step_errors == 0);
+    PruneOutcome::Completed
 }
 
 pub async fn prune_step<F, Fut, E>(
