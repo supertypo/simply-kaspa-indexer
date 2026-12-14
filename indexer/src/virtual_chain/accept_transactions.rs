@@ -102,6 +102,10 @@ async fn insert_transaction_acceptances(
     debug!("Processing {} {}", values.len(), key);
     let mut values = values;
     values.sort_by(|a, b| a.transaction_id.cmp(&b.transaction_id));
+    // One row per transaction, the last acceptance wins (ON CONFLICT DO UPDATE fails on duplicates in one statement)
+    values.reverse();
+    values.dedup_by(|a, b| a.transaction_id == b.transaction_id);
+    values.reverse();
     let chunks: Vec<Vec<_>> = values.chunks(batch_size).map(|c| c.to_vec()).collect();
     let rows_affected = stream::iter(chunks.into_iter().map(|chunk| {
         let db = database.clone();

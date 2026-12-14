@@ -42,3 +42,7 @@ pub async fn select_all_table_details(pool: &Pool<Postgres>) -> Result<Vec<Table
 pub async fn select_var(key: &str, pool: &Pool<Postgres>) -> Result<String, Error> {
     sqlx::query("SELECT value FROM vars WHERE key = $1").bind(key).fetch_one(pool).await?.try_get(0)
 }
+
+pub async fn select_var_optional(key: &str, pool: &Pool<Postgres>) -> Result<Option<String>, Error> {
+    sqlx::query("SELECT value FROM vars WHERE key = $1").bind(key).fetch_optional(pool).await?.map(|r| r.try_get(0)).transpose()
+}

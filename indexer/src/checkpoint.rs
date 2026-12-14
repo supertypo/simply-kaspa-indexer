@@ -81,12 +81,20 @@ pub async fn process_checkpoints(
                 txs_processed = HashSet::new();
                 if cp_ok_txs {
                     info!("Saving block_checkpoint {}", checkpoint_string);
-                    save_block_checkpoint(&checkpoint_string, &database).await.unwrap();
-                    let mut metrics = metrics.write().await;
-                    metrics.block_checkpoint.origin = Some(format!("{:?}", checkpoint.origin));
-                    metrics.block_checkpoint.block = Some(checkpoint.into());
-                    checkpoint_last_saved = Instant::now();
-                    checkpoint_candidate = None;
+                    match save_block_checkpoint(&checkpoint_string, &database).await {
+                        Ok(_) => {
+                            let mut metrics = metrics.write().await;
+                            metrics.block_checkpoint.origin = Some(format!("{:?}", checkpoint.origin));
+                            metrics.block_checkpoint.block = Some(checkpoint.into());
+                            checkpoint_last_saved = Instant::now();
+                            checkpoint_candidate = None;
+                        }
+                        Err(e) => {
+                            error!("Failed to save block_checkpoint {checkpoint_string}, retrying: {e}");
+                            checkpoint_candidate = Some(checkpoint);
+                            sleep(Duration::from_secs(1)).await;
+                        }
+                    }
                 } else if Instant::now().duration_since(checkpoint_last_warned).as_secs() > CHECKPOINT_WARN_INTERVAL {
                     warn!("Still unable to save block_checkpoint {}", checkpoint_string);
                     checkpoint_last_warned = Instant::now();
